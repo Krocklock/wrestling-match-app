@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>プロレス試合結果ジェネレーター v2.1.1</title>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<style>
+  :root { --gap: 10px; --card-w: 720px; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans JP", sans-serif; margin: 20px; }
+  h1 { font-size: 1.2rem; margin: 0 0 12px; }
+  .row { display: grid; gap: var(--gap); grid-template-columns: 1fr; margin-bottom: 12px; }
+  @media(min-width:1000px){ .row.grid-2 { grid-template-columns: 1fr 1fr; } }
+  textarea, input, select, button { width: 100%; padding: 10px; font-size: 14px; }
+  textarea { min-height: 90px; }
+  .small { font-size: 12px; color: #666; }
+  .card { border: 1px solid #ddd; border-radius: 10px; padding: 12px; background:#fff; }
+  .controls { display:flex; gap:var(--gap); flex-wrap:wrap; align-items:center; }
+  .controls > * { flex:1 1 180px; }
+  .hidden { display:none; }
+
+  /* ===== Image template preview ===== */
+  .preview-wrap { display:flex; justify-content:center; }
+  .result-card { width: var(--card-w); aspect-ratio: 16/9; position: relative; overflow:hidden; border-radius: 16px; box-shadow: 0 8px 24px rgba(0,0,0,.12); background:#111; color:#fff; }
+  .bg { position:absolute; inset:0; background:#111 center/cover no-repeat; filter: saturate(1.1) contrast(1.05) brightness(.8); }
+  .overlay { position:absolute; inset:0; background: radial-gradient(ellipse at center, rgba(0,0,0,.1), rgba(0,0,0,.6)); }
+  .face { position:absolute; top:16%; width: 30%; aspect-ratio: 1/1; background:#333 center/cover no-repeat; border-radius: 12px; box-shadow: 0 12px 28px rgba(0,0,0,.35); border:1px solid rgba(255,255,255,.12); transition: filter .2s ease; }
+  .face.left { left: 24px; }
+  .face.right { right: 24px; }
+  .face.grayscale{ filter: grayscale(1) brightness(.6); }
+  .vs { position:absolute; inset:auto 0 52% 0; text-align:center; font-weight:800; font-size: 56px; letter-spacing:.02em; text-shadow: 0 6px 20px rgba(0,0,0,.6); }
+  .names { position:absolute; inset:auto 0 34% 0; display:flex; justify-content:space-between; align-items:center; padding: 0 28px; font-weight:700; font-size: 28px; }
+  .badge { font-size: 14px; font-weight:700; padding: 4px 10px; border-radius: 999px; background: rgba(0,0,0,.45); border:1px solid rgba(255,255,255,.18); }
+  .result { position:absolute; left:0; right:0; bottom:14px; display:flex; justify-content:center; gap:16px; font-size: 18px; }
+  .team { display:flex; gap:10px; align-items:center; }
+  .team .member { display:flex; align-items:center; gap:8px; }
+  .member img { width:28px; height:28px; border-radius:50%; object-fit:cover; border:1px solid rgba(255,255,255,.35); }
+  .watermark { position:absolute; top:10px; right:14px; opacity:.6; font-size:12px; }
+</style>
+</head>
+<body>
+  <h1>プロレス試合結果ジェネレーター v2.1.1（v2.1レイアウト＋白黒負け演出＆◯×配置）</h1>
+
+  <div class="row grid-2">
+    <div class="card">
+      <label><b>試合形式</b></label>
+      <div class="controls">
+        <label>形式<br>
+          <select id="matchType">
+            <option value="singles">シングル（1 vs 1）</option>
+            <option value="tag">タッグ（2 vs 2）</option>
+          </select>
+        </label>
+        <label>勝敗の決め方<br>
+          <select id="winnerMode">
+            <option value="random">ランダム</option>
+            <option value="left">左（L）を常に勝ち</option>
+            <option value="right">右（R）を常に勝ち</option>
+          </select>
+        </label>
+        <label>生成件数<br><input type="number" id="count" value="1" min="1" max="100"></label>
+      </div>
+      <div class="controls">
+        <label>同名対決を禁止（チーム内/対戦間の重複回避）<br>
+          <select id="noMirror"><option value="1">はい</option><option value="0">いいえ</option></select>
+        </label>
+        <label>左右の重複防止（LとRに同一選手を置かない）<br>
+          <select id="noLRdup"><option value="1">はい</option><option value="0">いいえ</option></select>
+        </label>
+      </div>
+    </div>
+
+    <div class="card">
+      <label><b>表記スタイル</b></label>
+      <select id="style">
+        <option value="circlecross">◯ / ×</option>
+        <option value="winlose">WIN / LOSE</option>
+        <option value="wl">W / L</option>
+        <option value="emoji">✅ / ❌</option>
+        <option value="custom">カスタム（下で指定）</option>
+      </select>
+      <div class="controls">
+        <label>勝ちマーク（カスタム用）<br><input id="customWin" placeholder="例）○"></label>
+        <label>負けマーク（カスタム用）<br><input id="customLose" placeholder="例）×"></label>
+      </div>
+
+      <label style="margin-top:8px;"><b>出力フォーマット</b></label>
+      <input id="format" />
+      <div class="small">
+        使えるプレースホルダ：
+        <div>
+          <code>{WIN}</code> 勝者印, <code>{LOSE}</code> 敗者印,
+          <code>{L}</code>/<code>{R}</code>（シングル用）, 
+          <code>{L1}</code>, <code>{L2}</code>, <code>{R1}</code>, <code>{R2}</code>（タッグ用）, 
+          <code>{T}</code> 時間, <code>{M}</code> 決まり手
+        </div>
+        例：<code>{WIN}{L}（{T} {M}）{R}{LOSE}</code>（シングル）
+        ／ <code>{WIN}{L1}&{L2}（{T} {M}）{R1}&{R2}{LOSE}</code>（タッグ）
+      </div>
+    </div>
+  </div>
+
+  <div class="row grid-2">
+    <div class="card">
+      <label><b>選手名リスト</b>（1行1名）</label>
+      <textarea id="names">wrestler name1
+wrestler name2
+wrestler name3</textarea>
+      <div class="small">例：
+        <br>wrestler name1
+        <br>wrestler name2
+        <br>wrestler name3
+      </div>
+    </div>
+
+    <div class="card">
+      <label><b>決まり手リスト</b>（1行1つ）</label>
+      <textarea id="methods">ジャーマン・スープレックス・ホールド
+ラリアットからの片エビ固め
+裏投げ→片エビ固め
+レフェリーストップ（コブラツイスト）
+スリーパーホールド
+変型バックドロップ→体固め</textarea>
+      <div class="small">例：ジャーマン・スープレックスホールド／レフェリーストップ／体固め など（1行1つ）</div>
+    </div>
+  </div>
+
+  <div class="row grid-2">
+    <div class="card">
+      <label><b>時間（mm:ss）候補</b>（1行1つ / または自動生成）</label>
+      <textarea id="times" placeholder="空でもOK（下で自動生成を選べます）"></textarea>
+      <div class="controls">
+        <label>自動生成: 最短(分)<br><input type="number" id="tMin" value="1" min="0"></label>
+        <label>最長(分)<br><input type="number" id="tMax" value="30" min="0"></label>
+      </div>
+      <div class="small">時間リストを空にしておくと、最短〜最長の範囲でランダムに mm:ss を作ります。</div>
+    </div>
+
+    <div class="card">
+      <label><b>画像テンプレ設定（任意・現状はシングルのみ）</b></label>
+      <div class="controls">
+        <label>テンプレ選択<br>
+          <select id="template">
+            <option value="text">テキストのみ</option>
+            <option value="image">画像カード（シングルのみ）</option>
+          </select>
+        </label>
+        <label>背景画像URL（任意）<br><input id="bgUrl" placeholder="未指定なら黒背景"></label>
+      </div>
+      <label>選手→画像URLの対応（1行：名前, 画像URL）</label>
+      <textarea id="imgMap" placeholder="wrestler name1, https://.../name1.jpg&#10;wrestler name2, https://.../name2.png"></textarea>
+      <div class="small">※ 画像URLはHTTPS推奨。見つからない場合は顔枠がプレースホルダ色になります。</div>
+      <div class="controls">
+        <label>ローカル画像（シングル用）追加：選手名<br><input id="uploadName" placeholder="例）wrestler name1"></label>
+        <label>ファイル選択<br><input type="file" id="uploadFile" accept="image/*"></label>
+        <button id="addLocal" type="button">追加</button>
+      </div>
+      <div class="small" id="localList">ローカル画像は未追加です</div>
+    </div>
+  </div>
+
+  <div class="row grid-2">
+    <div class="card">
+      <label><b>アクション</b></label>
+      <div class="controls">
+        <button id="gen">生成</button>
+        <button id="copy">テキストをコピー</button>
+        <button id="save">設定を保存</button>
+        <button id="reset">初期化</button>
+      </div>
+      <div class="controls">
+        <button id="savePng" class="hidden">プレビューをPNG保存</button>
+      </div>
+      <div class="small">※ PNG保存はテンプレが「画像カード」のときに使えます（直近の1件を保存）。</div>
+    </div>
+
+    <div class="card">
+      <label><b>出力（テキスト）</b></label>
+      <div id="out" class="out"></div>
+      <div class="right small" id="status"></div>
+    </div>
+  </div>
+
+  <div class="card" id="previewPanel" style="display:none;">
+    <label><b>画像テンプレ プレビュー（直近1件／シングルのみ）</b></label>
+    <div class="preview-wrap">
+      <div id="preview" class="result-card" aria-label="image-result">
+        <div class="bg" id="bg"></div>
+        <div class="overlay"></div>
+        <div class="face left" id="faceL"></div>
+        <div class="face right" id="faceR"></div>
+        <div class="vs">VS</div>
+        <div class="names">
+          <div class="team" id="teamL"></div>
+          <span class="badge" id="badgeMid">RESULT</span>
+          <div class="team" id="teamR"></div>
+        </div>
+        <div class="result" id="resultLine"></div>
+        <div class="watermark" id="wm"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+const $ = (id)=>document.getElementById(id);
+const rand = (arr)=>arr[Math.floor(Math.random()*arr.length)];
+const pad = (n)=>String(n).padStart(2,'0');
+let localImgMap = {}; // name -> objectURL
+
+function randomTime(minM, maxM){
+  const totalMin = Math.max(0, Math.min(minM, maxM));
+  const totalMax = Math.max(minM, maxM);
+  const minSec = totalMin*60, maxSec = totalMax*60;
+  const s = Math.floor(minSec + Math.random()*(maxSec - minSec + 1));
+  return `${pad(Math.floor(s/60))}:${pad(s%60)}`;
+}
+
+function getStyleMarks(){
+  const style = $('style').value;
+  if(style==='circlecross') return ['◯','×'];
+  if(style==='winlose')    return ['WIN','LOSE'];
+  if(style==='wl')         return ['W','L'];
+  if(style==='emoji')      return ['✅','❌'];
+  if(style==='custom'){
+    const w = $('customWin').value || '◯';
+    const l = $('customLose').value || '×';
+    return [w,l];
+  }
+  return ['◯','×'];
+}
+
+function linesToArray(text){
+  return text.split('\n').map(s=>s.trim()).filter(Boolean);
+}
+
+function csvMapToObject(text){
+  const obj = {};
+  linesToArray(text).forEach(line=>{
+    const i = line.indexOf(',');
+    if(i> -1){
+      const k = line.slice(0,i).trim();
+      const v = line.slice(i+1).trim();
+      if(k && v) obj[k]=v;
+    }
+  });
+  return obj;
+}
+
+function pickDistinct(arr, k){
+  if(k>arr.length) throw new Error('選手数が不足しています');
+  const pool = [...arr];
+  const out = [];
+  for(let i=0;i<k;i++){
+    const idx = Math.floor(Math.random()*pool.length);
+    out.push(pool.splice(idx,1)[0]);
+  }
+  return out;
+}
+
+function generateOne(){
+  const names = linesToArray($('names').value);
+  const methods = linesToArray($('methods').value);
+  const timesList = linesToArray($('times').value);
+  const isTag = $('matchType').value==='tag';
+  if(names.length < (isTag?4:2)){
+    throw new Error(isTag? 'タッグ戦には最低4名の選手名が必要です' : '選手名は2名以上入力してください');
+  }
+  if(methods.length < 1){ throw new Error('決まり手を1つ以上入力してください'); }
+
+  const noMirror = $('noMirror').value==='1';
+  const noLRdup = $('noLRdup').value==='1';
+
+  let L=[], R=[];
+  if(isTag){
+    let pool=[...names];
+    if(noMirror || noLRdup){
+      [L1,L2,R1,R2] = pickDistinct(pool,4); // eslint-disable-line no-undef
+      L=[L1,L2]; R=[R1,R2];
+    }else{
+      L=[rand(pool), rand(pool)];
+      R=[rand(pool), rand(pool)];
+    }
+  }else{
+    let Ls = rand(names), Rs = rand(names);
+    if(noLRdup || noMirror){
+      let guard = 0;
+      while(Rs===Ls && guard++<100){ Rs = rand(names); }
+      if(Ls===Rs) throw new Error('同名対決を避ける設定のため、選手名を増やしてください');
+    }
+    L=[Ls]; R=[Rs];
+  }
+
+  const T = timesList.length ? rand(timesList) : randomTime(Number($('tMin').value||0), Number($('tMax').value||0));
+  const M = rand(methods);
+
+  // decide winner side
+  let winnerSide = $('winnerMode').value; // 'random'|'left'|'right'
+  if(winnerSide==='random'){ winnerSide = Math.random()<0.5 ? 'left' : 'right'; }
+
+  const [WIN, LOSE] = getStyleMarks();
+  const fmt = $('format').value || (isTag? '{WIN}{L1}&{L2}（{T} {M}）{R1}&{R2}{LOSE}' : '{WIN}{L}（{T} {M}）{R}{LOSE}');
+
+  const rep = (s, map)=> s.replace(/\{(L1|L2|R1|R2|L|R|T|M|WIN|LOSE)\}/g, (_,k)=> map[k] ?? '');
+
+  const mapBase = { L: L[0]||'', R: R[0]||'', L1: L[0]||'', L2: L[1]||'', R1: R[0]||'', R2: R[1]||'', T, M };
+  const mapLeft = {...mapBase, WIN: WIN, LOSE: LOSE};
+  const mapRight = {...mapBase, WIN: LOSE, LOSE: WIN};
+  const outText = rep(fmt, winnerSide==='left'? mapLeft : mapRight);
+
+  return { isTag, L, R, T, M, winnerSide, outText };
+}
+
+function renderMany(){
+  const n = Math.min(Math.max(1, Number($('count').value||1)), 100);
+  const rows = [];
+  let last = null;
+  for(let i=0;i<n;i++){
+    const one = generateOne();
+    rows.push(one.outText);
+    last = one;
+  }
+  $('out').textContent = rows.join('\n');
+  setStatus(`生成しました（${n}件）`);
+
+  if($('template').value==='image' && last){
+    buildPreview(last);
+  } else {
+    $('previewPanel').style.display='none';
+    $('savePng').classList.add('hidden');
+  }
+}
+
+function buildPreview(data){
+  if(data.isTag){
+    $('previewPanel').style.display='none';
+    $('savePng').classList.add('hidden');
+    setStatus('画像カードは現在シングルのみ対応です。試合形式をシングルに切り替えてください。');
+    return;
+  }
+  $('previewPanel').style.display='block';
+  $('savePng').classList.remove('hidden');
+
+  const bg = $('bgUrl').value.trim();
+  $('bg').style.backgroundImage = bg? `url(${bg})` : 'none';
+
+  const csvMap = csvMapToObject($('imgMap').value);
+  const getImgFor = (name)=> localImgMap[name] || csvMap[name];
+
+  const leftFace = getImgFor(data.L[0]);
+  const rightFace = getImgFor(data.R[0]);
+  $('faceL').style.backgroundImage = leftFace? `url(${leftFace})` : 'none';
+  $('faceR').style.backgroundImage = rightFace? `url(${rightFace})` : 'none';
+
+  const leftWin = data.winnerSide==='left';
+  $('faceL').classList.toggle('grayscale', !leftWin); // 敗者を白黒に
+  $('faceR').classList.toggle('grayscale', leftWin);
+
+  const [WIN, LOSE] = getStyleMarks();
+  const Lname = data.L[0];
+  const Rname = data.R[0];
+
+  // ◯×配置は v2.3 と同じ規則：勝者の右に◯、敗者の左に×
+  const leftHTML  = leftWin
+    ? `<span class="member">${Lname} ${WIN}</span>`
+    : `<span class="member">${LOSE} ${Lname}</span>`;
+  const rightHTML = leftWin
+    ? `<span class="member">${LOSE} ${Rname}</span>`
+    : `<span class="member">${Rname} ${WIN}</span>`;
+
+  $('teamL').innerHTML = leftHTML;
+  $('teamR').innerHTML = rightHTML;
+
+  $('badgeMid').textContent = 'RESULT';
+  $('resultLine').innerHTML = `${data.T} ・ ${data.M}`; // v2.1 の配置のまま
+  $('wm').textContent = location.host ? location.host : 'matchgen';
+}
+
+function copyOut(){
+  const text = $('out').textContent;
+  if(!text){ setStatus('出力が空です'); return; }
+  navigator.clipboard.writeText(text).then(()=> setStatus('コピーしました')).catch(()=> setStatus('コピーに失敗しました'));
+}
+
+function savePng(){
+  const node = $('preview');
+  if(!node){ setStatus('プレビューがありません'); return; }
+  html2canvas(node, {useCORS:true, backgroundColor:null, scale:2}).then(canvas=>{
+    const link = document.createElement('a');
+    link.download = `match_${Date.now()}.png`;
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+  }).catch(()=> setStatus('PNG保存に失敗しました')); 
+}
+
+function setStatus(msg){
+  $('status').textContent = msg;
+  clearTimeout(setStatus._t);
+  setStatus._t = setTimeout(()=>{ $('status').textContent=''; }, 2500);
+}
+
+function saveSettings(){
+  const payload = {
+    matchType: $('matchType').value,
+    winnerMode: $('winnerMode').value,
+    count: $('count').value,
+    noMirror: $('noMirror').value,
+    noLRdup: $('noLRdup').value,
+    style: $('style').value,
+    customWin: $('customWin').value,
+    customLose: $('customLose').value,
+    format: $('format').value,
+    names: $('names').value,
+    methods: $('methods').value,
+    times: $('times').value,
+    tMin: $('tMin').value,
+    tMax: $('tMax').value,
+    template: $('template').value,
+    bgUrl: $('bgUrl').value,
+    imgMap: $('imgMap').value,
+    localImgMap
+  };
+  localStorage.setItem('matchgen:v2.1.1', JSON.stringify(payload));
+  setStatus('設定を保存しました');
+}
+
+function loadSettings(){
+  const raw = localStorage.getItem('matchgen:v2.1.1');
+  if(!raw){ return false; }
+  try{
+    const p = JSON.parse(raw);
+    for(const k in p){ if($(k) && k!=='localImgMap') $(k).value = p[k]; }
+    if(p.localImgMap) localImgMap = p.localImgMap;
+    renderLocalList();
+    return true;
+  }catch(e){ return false; }
+}
+
+function resetDefaults(){
+  localStorage.removeItem('matchgen:v2.1.1');
+  for(const k in localImgMap){ try{ URL.revokeObjectURL(localImgMap[k]); }catch(_){} }
+  localImgMap = {};
+  initDefaults(true);
+  setStatus('初期化しました');
+}
+
+function initDefaults(force=false){
+  if(!force && loadSettings()) return;
+
+  $('matchType').value = 'singles';
+  $('winnerMode').value = 'random';
+  $('count').value = 1;
+  $('noMirror').value = '1';
+  $('noLRdup').value = '1';
+
+  $('style').value = 'circlecross';
+  $('customWin').value = '';
+  $('customLose').value = '';
+  $('format').value = '{WIN}{L}（{T} {M}）{R}{LOSE}';
+
+  $('names').value = ['wrestler name1','wrestler name2','wrestler name3'].join('\n');
+  $('methods').value = [
+    'ジャーマン・スープレックス・ホールド',
+    'ラリアットからの片エビ固め',
+    '裏投げ→片エビ固め',
+    'レフェリーストップ（コブラツイスト）',
+    'スリーパーホールド',
+    '変型バックドロップ→体固め'
+  ].join('\n');
+
+  $('times').value = '';
+  $('tMin').value = 1; $('tMax').value = 30;
+
+  $('template').value = 'text';
+  $('bgUrl').value = '';
+  $('imgMap').value = '';
+  $('localList').textContent = 'ローカル画像は未追加です';
+
+  $('previewPanel').style.display='none';
+  $('savePng').classList.add('hidden');
+}
+
+$('gen').addEventListener('click', ()=>{
+  try{ renderMany(); }
+  catch(e){ setStatus(e.message); }
+});
+$('copy').addEventListener('click', copyOut);
+$('save').addEventListener('click', saveSettings);
+$('reset').addEventListener('click', resetDefaults);
+$('savePng').addEventListener('click', savePng);
+
+$('template').addEventListener('change', ()=>{
+  const isImg = $('template').value==='image';
+  if(isImg && $('matchType').value==='tag'){
+    $('template').value='text';
+    setStatus('画像カードは現在シングルのみ対応です');
+  }
+  const nowImg = $('template').value==='image';
+  $('previewPanel').style.display = nowImg? 'block':'none';
+  $('savePng').classList.toggle('hidden', !nowImg);
+});
+$('matchType').addEventListener('change', ()=>{
+  if($('matchType').value==='tag' && $('template').value==='image'){
+    $('template').value='text';
+    $('previewPanel').style.display='none';
+    $('savePng').classList.add('hidden');
+    setStatus('画像カードは現在シングルのみ対応です');
+  }
+});
+
+$('addLocal').addEventListener('click', ()=>{
+  const name = $('uploadName').value.trim();
+  const file = $('uploadFile').files && $('uploadFile').files[0];
+  if(!name || !file){ setStatus('選手名と画像ファイルを指定してください'); return; }
+  const url = URL.createObjectURL(file);
+  if(localImgMap[name]){ try{ URL.revokeObjectURL(localImgMap[name]); }catch(_){} }
+  localImgMap[name]=url;
+  $('uploadFile').value='';
+  renderLocalList();
+  setStatus('ローカル画像を追加しました');
+});
+
+function renderLocalList(){
+  const entries = Object.entries(localImgMap);
+  if(!entries.length){ $('localList').textContent='ローカル画像は未追加です'; return; }
+  $('localList').innerHTML = entries.map(([k])=>`・${k} … 追加済み`).join('<br>');
+}
+
+initDefaults(false);
+</script>
+</body>
+</html>
